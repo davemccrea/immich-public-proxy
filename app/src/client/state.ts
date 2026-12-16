@@ -90,6 +90,7 @@ export const state = {
   selectAllBtn: null as HTMLButtonElement | null,
   cancelBtn: null as HTMLButtonElement | null,
   downloadBtn: null as HTMLButtonElement | null,
+  saveToPhotosBtn: null as HTMLButtonElement | null,
   // Info sidebar open/closed. Persisted to localStorage so the choice
   // survives navigation between slides and gallery reloads.
   sidebarOpen: false,
