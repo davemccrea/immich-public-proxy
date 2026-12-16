@@ -18,6 +18,8 @@ import {
 } from './lightbox-ui.js'
 import { registerSidebar } from './sidebar.js'
 import { registerLazyDetail } from './metadata.js'
+import { registerSaveToPhotosButton } from './save-to-photos.js'
+import { ICON_SAVE_TO_PHOTOS } from './icons.js'
 
 /**
  * Replace the current history entry with the same URL minus any hash.
@@ -237,7 +239,10 @@ export function initLightbox () {
 
   registerZoomUpgrade(state.lightbox)
   registerBackButton(state.lightbox)
-  if (state.lightboxConfig.showDownload) registerDownloadButton(state.lightbox)
+  if (state.lightboxConfig.showDownload) {
+    registerDownloadButton(state.lightbox)
+    registerSaveToPhotosButton(state.lightbox, ICON_SAVE_TO_PHOTOS)
+  }
   registerFullscreenButton(state.lightbox)
   // No config gate: the server omits `motionUrl` when motion photos are off.
   registerMotionButton(state.lightbox)

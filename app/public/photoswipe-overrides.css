@@ -186,3 +186,27 @@ html.pswp-no-arrows .pswp__button--arrow {
 .pswp__caption[hidden] {
   display: none;
 }
+
+/* Save to Photos (client/save-to-photos.ts) */
+.pswp__button[hidden] {
+  display: none;
+}
+
+.pswp__button--save-photos-button {
+  color: #fff;
+}
+
+/* Fetching the original: pulse the icon */
+.ipp-share--busy .pswp__icn,
+.ipp-share--busy svg {
+  animation: ipp-share-pulse 1s ease-in-out infinite;
+}
+
+/* Fetched but the tap expired: tap again to open the share sheet */
+.ipp-share--ready {
+  box-shadow: inset 0 0 0 2px currentColor;
+}
+
+@keyframes ipp-share-pulse {
+  50% { opacity: 0.35; }
+}
