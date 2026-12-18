@@ -187,8 +187,12 @@ html.pswp-no-arrows .pswp__button--arrow {
   display: none;
 }
 
-/* Download fetching the original to share it (client/save-to-photos.ts) */
-.ipp-spin svg {
+/* Download fetching the original to share it (client/save-to-photos.ts).
+   Spins the path, not the <svg>: PhotoSwipe centres its icons with a
+   transform that an animation on the <svg> would fight. */
+.ipp-spin svg path {
+  transform-box: view-box;
+  transform-origin: 12px 12px;
   animation: ipp-spin 0.9s linear infinite;
 }
 
@@ -197,7 +201,7 @@ html.pswp-no-arrows .pswp__button--arrow {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ipp-spin svg {
+  .ipp-spin svg path {
     animation-duration: 2.4s;
   }
 }

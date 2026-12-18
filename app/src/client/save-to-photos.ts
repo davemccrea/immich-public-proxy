@@ -6,9 +6,10 @@
 // land in Files / Downloads instead.
 //
 // Browsers only allow `navigator.share` shortly after a tap, and fetching a
-// full-size original can outlast that. When it does, the icon turns into the
-// share icon and the next tap shares from the cache. The current lightbox
-// image and selected images are prefetched, so usually one tap is enough.
+// full-size original can outlast that, so the icon shows what a tap does:
+// download icon until the original is fetched, then the share icon, which
+// shares from the cache at once. The current lightbox image and selected
+// images are prefetched, so they usually show the share icon already.
 // Anything that can't be shared falls back to the normal download.
 
 import { state } from './state.js'
@@ -106,12 +107,6 @@ function fetchFile (item: GalleryItem): Promise<File | null> {
   return promise
 }
 
-/** Start fetching images' originals so a later tap can share at once. Videos can be huge: skipped. */
-function prefetch (items: GalleryItem[]) {
-  if (!shareInsteadOfDownload() || items.length > MAX_SHARE_FILES) return
-  for (const it of items) if (it.downloadUrl && it.type === 'IMAGE') fetchFile(it)
-}
-
 type ShareResult = 'shared' | 'cancelled' | 'needs-tap' | 'failed'
 
 async function shareFiles (files: File[]): Promise<ShareResult> {
@@ -131,8 +126,13 @@ async function shareFiles (files: File[]): Promise<ShareResult> {
 
 // ----- the button ------------------------------------------------------------
 
+// The icon says what a tap does: download icon while the original isn't
+// fetched yet, spinner while fetching, share icon once it's cached (a tap
+// then opens the share sheet straight away).
+
 interface ShareButton {
-  mode: Mode
+  busy: boolean
+  getItems: () => GalleryItem[]
   // Bumped when the slide or selection changes, so a fetch that finishes
   // afterwards doesn't touch the button.
   generation: number
@@ -140,8 +140,6 @@ interface ShareButton {
 const buttons = new WeakMap<HTMLElement, ShareButton>()
 
 function setMode (el: HTMLElement, mode: Mode) {
-  const b = buttons.get(el)
-  if (b) b.mode = mode
   el.querySelector('svg path')?.setAttribute('d', ICON_PATH[mode])
   el.classList.toggle('ipp-spin', mode === 'busy')
   el.setAttribute('aria-busy', String(mode === 'busy'))
@@ -149,12 +147,34 @@ function setMode (el: HTMLElement, mode: Mode) {
   el.setAttribute('title', LABEL[mode])
 }
 
-/** Back to the download icon; call when the slide or selection changes. */
-function reset (el: HTMLElement) {
+const cachedFiles = (items: GalleryItem[]) => items.map(it => ready.get(it.id))
+const allCached = (items: GalleryItem[]) =>
+  items.length > 0 && items.length <= MAX_SHARE_FILES && cachedFiles(items).every(Boolean)
+
+/** Show the icon for the current items' state. */
+function sync (el: HTMLElement) {
+  const b = buttons.get(el)
+  if (!b) return
+  setMode(el, b.busy ? 'busy' : allCached(b.getItems()) ? 'share' : 'idle')
+}
+
+/** The slide or selection changed: drop any in-flight work's claim and re-sync. */
+function changed (el: HTMLElement) {
   const b = buttons.get(el)
   if (!b) return
   b.generation++
-  if (b.mode !== 'idle') setMode(el, 'idle')
+  b.busy = false
+  sync(el)
+}
+
+/** Start fetching images' originals; the button flips to share when they land. Videos can be huge: skipped. */
+function prefetch (el: HTMLElement, items: GalleryItem[]) {
+  const b = buttons.get(el)
+  if (!b || items.length > MAX_SHARE_FILES) return
+  const generation = b.generation
+  const images = items.filter(it => it.downloadUrl && it.type === 'IMAGE')
+  if (!images.length) return
+  Promise.all(images.map(fetchFile)).then(() => { if (generation === b.generation) sync(el) })
 }
 
 /**
@@ -165,37 +185,35 @@ function reset (el: HTMLElement) {
  */
 function interceptDownload (el: HTMLElement, getItems: () => GalleryItem[], download: () => void) {
   if (!shareInsteadOfDownload()) return
-  buttons.set(el, { mode: 'idle', generation: 0 })
+  const b: ShareButton = { busy: false, getItems, generation: 0 }
+  buttons.set(el, b)
   el.addEventListener('click', async e => {
-    const b = buttons.get(el)!
     const items = getItems()
     if (!items.length || items.length > MAX_SHARE_FILES) return // let the normal download run
     e.preventDefault()
     e.stopImmediatePropagation()
-    if (b.mode === 'busy') return
+    if (b.busy) return
 
-    // Every file cached: share now, inside the tap.
-    const cached = items.map(it => ready.get(it.id))
-    if (cached.every(Boolean)) {
-      setMode(el, 'idle')
-      if (await shareFiles(cached as File[]) === 'failed') download()
+    // Cached: share now, inside the tap. The icon stays "share".
+    if (allCached(items)) {
+      if (await shareFiles(cachedFiles(items) as File[]) === 'failed') download()
       return
     }
 
     const generation = b.generation
-    setMode(el, 'busy')
+    b.busy = true
+    sync(el)
     const files = (await Promise.all(items.map(fetchFile))).filter((f): f is File => !!f)
     if (generation !== b.generation) return
+    b.busy = false
+    sync(el)
     if (files.length !== items.length) {
-      setMode(el, 'idle')
       download()
       return
     }
     // Probably too late for this tap, but try: short fetches still make it.
-    const result = await shareFiles(files)
-    if (generation !== b.generation) return
-    setMode(el, result === 'needs-tap' ? 'share' : 'idle')
-    if (result === 'failed') download()
+    // If not, the share icon now showing invites the second tap.
+    if (await shareFiles(files) === 'failed') download()
   })
 }
 
@@ -219,10 +237,10 @@ export function setupLightboxDownload (link: HTMLAnchorElement, pswp: PswpInstan
   if (!buttons.has(link)) return
   let dwell: ReturnType<typeof setTimeout> | undefined
   const onSlide = () => {
-    reset(link)
+    changed(link)
     clearTimeout(dwell)
     const index = pswp.currIndex
-    dwell = setTimeout(() => { if (pswp.currIndex === index && current()) prefetch([current()]) }, PREFETCH_DWELL_MS)
+    dwell = setTimeout(() => { if (pswp.currIndex === index && current()) prefetch(link, [current()]) }, PREFETCH_DWELL_MS)
   }
   onSlide()
   pswp.on('change', onSlide)
@@ -237,9 +255,9 @@ export function setupSelectionDownload (btn: HTMLButtonElement, download: () => 
   interceptDownload(btn, selected, download)
 }
 
-/** Call whenever the selection changes: resets the button, prefetches the new selection. */
+/** Call whenever the selection changes: re-syncs the icon, prefetches the new selection. */
 export function onSelectionChanged (btn: HTMLElement | null) {
   if (!btn || !buttons.has(btn)) return
-  reset(btn)
-  prefetch(state.items.filter(it => state.selected.has(it.id)))
+  changed(btn)
+  prefetch(btn, state.items.filter(it => state.selected.has(it.id)))
 }
