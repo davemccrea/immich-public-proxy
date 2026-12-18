@@ -237,15 +237,6 @@
   transition: background-color 0.15s;
 }
 
-.toolbar-btn[hidden] {
-  display: none;
-}
-
-.toolbar-btn:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-
 .toolbar-btn:hover,
 .toolbar-btn:focus-visible {
   background-color: color-mix(in srgb, var(--color-fg) 10%, transparent);

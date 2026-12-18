@@ -187,26 +187,21 @@ html.pswp-no-arrows .pswp__button--arrow {
   display: none;
 }
 
-/* Save to Photos (client/save-to-photos.ts) */
-.pswp__button[hidden] {
-  display: none;
+/* Download fetching the original to share it (client/save-to-photos.ts).
+   Spins the path, not the <svg>: PhotoSwipe centres its icons with a
+   transform that an animation on the <svg> would fight. */
+.ipp-spin svg path {
+  transform-box: view-box;
+  transform-origin: 12px 12px;
+  animation: ipp-spin 0.9s linear infinite;
 }
 
-.pswp__button--save-photos-button {
-  color: #fff;
+@keyframes ipp-spin {
+  to { transform: rotate(360deg); }
 }
 
-/* Fetching the original: pulse the icon */
-.ipp-share--busy .pswp__icn,
-.ipp-share--busy svg {
-  animation: ipp-share-pulse 1s ease-in-out infinite;
-}
-
-/* Fetched but the tap expired: tap again to open the share sheet */
-.ipp-share--ready {
-  box-shadow: inset 0 0 0 2px currentColor;
-}
-
-@keyframes ipp-share-pulse {
-  50% { opacity: 0.35; }
+@media (prefers-reduced-motion: reduce) {
+  .ipp-spin svg path {
+    animation-duration: 2.4s;
+  }
 }
