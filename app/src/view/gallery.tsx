@@ -122,12 +122,6 @@ export function Gallery (props: GalleryProps) {
             </button>
             <span id="select-count">0 selected</span>
             <button id="select-all" class="toolbar-btn-text" type="button">Select all</button>
-            {/* Revealed by the client only where the Web Share API can share files */}
-            <button id="select-save-photos" class="toolbar-btn" type="button" aria-label="Save selected to Photos" title="Save selected to Photos" hidden>
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path fill="currentColor" d="M12,1L8,5H11V14H13V5H16M18,23H6C4.89,23 4,22.1 4,21V9A2,2 0 0,1 6,7H9V9H6V21H18V9H15V7H18A2,2 0 0,1 20,9V21A2,2 0 0,1 18,23Z"/>
-              </svg>
-            </button>
             <button id="select-download" class="toolbar-btn" type="button" aria-label="Download selected">
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path fill="currentColor" d="M5,20H19V18H5M19,9H15V3H9V9H5L12,16L19,9Z"/>

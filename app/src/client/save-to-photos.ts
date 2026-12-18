@@ -1,14 +1,15 @@
-// "Save to Photos": hands the original file(s) to the OS share sheet via the
-// Web Share API (`navigator.share({ files })`). On iOS / iPadOS / macOS Safari
-// the sheet offers "Save Image" / "Save Video", which writes straight into
-// Apple Photos; on Android it offers Google Photos, Gallery and so on. A plain
-// download can't do this: it lands in Files / Downloads instead.
+// "Save to Photos" through the Download button. On touch devices that can
+// share files (iPhone, iPad, Android) a tap on Download fetches the original,
+// spinning the icon meanwhile, and hands it to the OS share sheet via
+// `navigator.share({ files })`. There "Save Image" / "Save Video" puts it in
+// Apple Photos (Google Photos and so on on Android); a plain download would
+// land in Files / Downloads instead.
 //
-// Browsers only allow `navigator.share` during a user gesture, and fetching a
-// full-size original can outlast that. So files are fetched ahead of time
-// where cheap (the current lightbox image, after a short dwell) and cached.
-// If the gesture still expires mid-fetch, the button switches to a "ready"
-// state and the next tap shares instantly from the cache.
+// Browsers only allow `navigator.share` shortly after a tap, and fetching a
+// full-size original can outlast that. When it does, the icon turns into the
+// share icon and the next tap shares from the cache. The current lightbox
+// image and selected images are prefetched, so usually one tap is enough.
+// Anything that can't be shared falls back to the normal download.
 
 import { state } from './state.js'
 import type { GalleryItem } from '../shared/types.js'
@@ -16,24 +17,34 @@ import type { GalleryItem } from '../shared/types.js'
 // How long a slide must stay current before its original is prefetched, so
 // swiping quickly through an album doesn't pull every original.
 const PREFETCH_DWELL_MS = 800
-// Cap on files shared from the selection toolbar at once. Each is held in
-// memory as a Blob, and iOS gets unreliable with very large batches.
+// Cap on files shared at once. Each is held in memory as a Blob, and iOS gets
+// unreliable with very large batches. Bigger selections download as a zip.
 export const MAX_SHARE_FILES = 30
 
-const BUSY_CLASS = 'ipp-share--busy'
-const READY_CLASS = 'ipp-share--ready'
+// MDI icons, swapped into the button's own <svg> so it keeps its sizing.
+const ICON_PATH = {
+  // download (same as ICON_DOWNLOAD / the toolbar's)
+  idle: 'M5,20H19V18H5M19,9H15V3H9V9H5L12,16L19,9Z',
+  // loading: an arc, spun by CSS
+  busy: 'M12,4V2A10,10 0 0,0 2,12H4A8,8 0 0,1 12,4Z',
+  // export-variant: the iOS-style share glyph
+  share: 'M12,1L8,5H11V14H13V5H16M18,23H6C4.89,23 4,22.1 4,21V9A2,2 0 0,1 6,7H9V9H6V21H18V9H15V7H18A2,2 0 0,1 20,9V21A2,2 0 0,1 18,23Z'
+}
+const LABEL = { idle: 'Download', busy: 'Downloading…', share: 'Save to Photos' }
+type Mode = keyof typeof ICON_PATH
 
 let supported: boolean | null = null
 
 /**
- * True when this browser can share files through the OS share sheet.
- * Probed once with a tiny dummy image.
+ * True on touch devices that can share files through the OS share sheet.
+ * Desktop keeps Download as a plain download. Probed once with a dummy image.
  */
-export function canShareFiles (): boolean {
+export function shareInsteadOfDownload (): boolean {
   if (supported !== null) return supported
   try {
     const probe = new File([new Uint8Array([0xff, 0xd8, 0xff])], 'probe.jpg', { type: 'image/jpeg' })
-    supported = typeof navigator.share === 'function' &&
+    supported = window.matchMedia('(pointer: coarse)').matches &&
+      typeof navigator.share === 'function' &&
       typeof navigator.canShare === 'function' &&
       navigator.canShare({ files: [probe] })
   } catch (e) {
@@ -44,6 +55,7 @@ export function canShareFiles (): boolean {
 
 // In-flight or settled fetches, and the subset that has resolved (readable
 // synchronously inside a click handler without awaiting).
+// ponytail: fetched files stay cached for the page's life; evict old ones if memory bites on iOS
 const pending = new Map<string, Promise<File | null>>()
 const ready = new Map<string, File>()
 
@@ -94,10 +106,15 @@ function fetchFile (item: GalleryItem): Promise<File | null> {
   return promise
 }
 
+/** Start fetching images' originals so a later tap can share at once. Videos can be huge: skipped. */
+function prefetch (items: GalleryItem[]) {
+  if (!shareInsteadOfDownload() || items.length > MAX_SHARE_FILES) return
+  for (const it of items) if (it.downloadUrl && it.type === 'IMAGE') fetchFile(it)
+}
+
 type ShareResult = 'shared' | 'cancelled' | 'needs-tap' | 'failed'
 
 async function shareFiles (files: File[]): Promise<ShareResult> {
-  if (!files.length) return 'failed'
   try {
     if (!navigator.canShare({ files })) return 'failed'
     await navigator.share({ files })
@@ -105,132 +122,124 @@ async function shareFiles (files: File[]): Promise<ShareResult> {
   } catch (e) {
     const name = (e as DOMException)?.name
     if (name === 'AbortError') return 'cancelled'
-    // Gesture expired while fetching: the files are cached now, so the next
-    // tap can share synchronously.
+    // The tap expired while fetching: the files are cached now, so the
+    // next tap can share synchronously.
     if (name === 'NotAllowedError') return 'needs-tap'
     return 'failed'
   }
 }
 
-function setButtonState (el: HTMLElement, mode: 'idle' | 'busy' | 'ready', idleLabel: string) {
-  el.classList.toggle(BUSY_CLASS, mode === 'busy')
-  el.classList.toggle(READY_CLASS, mode === 'ready')
-  el.setAttribute('aria-busy', mode === 'busy' ? 'true' : 'false')
-  const label = mode === 'busy' ? 'Preparing…' : mode === 'ready' ? 'Tap again to save' : idleLabel
-  el.setAttribute('aria-label', label)
-  el.setAttribute('title', label)
+// ----- the button ------------------------------------------------------------
+
+interface ShareButton {
+  mode: Mode
+  // Bumped when the slide or selection changes, so a fetch that finishes
+  // afterwards doesn't touch the button.
+  generation: number
+}
+const buttons = new WeakMap<HTMLElement, ShareButton>()
+
+function setMode (el: HTMLElement, mode: Mode) {
+  const b = buttons.get(el)
+  if (b) b.mode = mode
+  el.querySelector('svg path')?.setAttribute('d', ICON_PATH[mode])
+  el.classList.toggle('ipp-spin', mode === 'busy')
+  el.setAttribute('aria-busy', String(mode === 'busy'))
+  el.setAttribute('aria-label', LABEL[mode])
+  el.setAttribute('title', LABEL[mode])
+}
+
+/** Back to the download icon; call when the slide or selection changes. */
+function reset (el: HTMLElement) {
+  const b = buttons.get(el)
+  if (!b) return
+  b.generation++
+  if (b.mode !== 'idle') setMode(el, 'idle')
 }
 
 /**
- * Share the given items. Uses already-fetched files synchronously when every
- * one is cached (keeps the user gesture), otherwise fetches then tries.
+ * Make `el` (a Download button) share instead where that's supported.
+ * `getItems` gives what a tap should save; `download` is the plain download,
+ * used when sharing isn't possible. Registered before any other click
+ * handler, so it can stop them.
  */
-async function shareItems (items: GalleryItem[], el: HTMLElement, idleLabel: string, isCurrent: () => boolean) {
-  const cached = items.map(it => ready.get(it.id))
-  if (cached.every(Boolean)) {
-    const result = await shareFiles(cached as File[])
-    setButtonState(el, 'idle', idleLabel)
-    if (result === 'failed') alert('Sorry, this browser could not save these files.')
-    return
-  }
-  setButtonState(el, 'busy', idleLabel)
-  const files = (await Promise.all(items.map(fetchFile))).filter((f): f is File => !!f)
-  if (!isCurrent()) return
-  if (files.length !== items.length) {
-    setButtonState(el, 'idle', idleLabel)
-    alert('Sorry, some files could not be loaded. Please try again.')
-    return
-  }
-  const result = await shareFiles(files)
-  if (!isCurrent()) return
-  if (result === 'needs-tap') setButtonState(el, 'ready', idleLabel)
-  else {
-    setButtonState(el, 'idle', idleLabel)
-    if (result === 'failed') alert('Sorry, this browser could not save these files.')
-  }
+function interceptDownload (el: HTMLElement, getItems: () => GalleryItem[], download: () => void) {
+  if (!shareInsteadOfDownload()) return
+  buttons.set(el, { mode: 'idle', generation: 0 })
+  el.addEventListener('click', async e => {
+    const b = buttons.get(el)!
+    const items = getItems()
+    if (!items.length || items.length > MAX_SHARE_FILES) return // let the normal download run
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    if (b.mode === 'busy') return
+
+    // Every file cached: share now, inside the tap.
+    const cached = items.map(it => ready.get(it.id))
+    if (cached.every(Boolean)) {
+      setMode(el, 'idle')
+      if (await shareFiles(cached as File[]) === 'failed') download()
+      return
+    }
+
+    const generation = b.generation
+    setMode(el, 'busy')
+    const files = (await Promise.all(items.map(fetchFile))).filter((f): f is File => !!f)
+    if (generation !== b.generation) return
+    if (files.length !== items.length) {
+      setMode(el, 'idle')
+      download()
+      return
+    }
+    // Probably too late for this tap, but try: short fetches still make it.
+    const result = await shareFiles(files)
+    if (generation !== b.generation) return
+    setMode(el, result === 'needs-tap' ? 'share' : 'idle')
+    if (result === 'failed') download()
+  })
 }
 
-// ----- lightbox button -----------------------------------------------------
+// ----- lightbox ----------------------------------------------------------------
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type LightboxInstance = any
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type PswpInstance = any
 
-const LIGHTBOX_LABEL = 'Save to Photos'
-
-/**
- * Register the lightbox "Save to Photos" button. Caller gates on downloads
- * being allowed; this additionally no-ops where file sharing isn't supported.
- */
-export function registerSaveToPhotosButton (lightbox: LightboxInstance, icon: string) {
-  if (!canShareFiles()) return
-  lightbox.on('uiRegister', () => {
-    lightbox.pswp.ui.registerElement({
-      name: 'save-photos-button',
-      order: 7,
-      isButton: true,
-      ariaLabel: LIGHTBOX_LABEL,
-      html: icon,
-      onInit: (el: HTMLElement, pswp: PswpInstance) => {
-        let dwell: ReturnType<typeof setTimeout> | undefined
-        const update = () => {
-          clearTimeout(dwell)
-          const index = pswp.currIndex
-          const item = state.items[index]
-          el.hidden = !item?.downloadUrl
-          setButtonState(el, 'idle', LIGHTBOX_LABEL)
-          // Prefetch images only: videos can be very large.
-          if (item?.downloadUrl && item.type === 'IMAGE' && !pending.has(item.id)) {
-            dwell = setTimeout(() => {
-              if (pswp.currIndex === index) fetchFile(item)
-            }, PREFETCH_DWELL_MS)
-          }
-        }
-        el.addEventListener('click', () => {
-          if (el.classList.contains(BUSY_CLASS)) return
-          const index = pswp.currIndex
-          const item = state.items[index]
-          if (!item?.downloadUrl) return
-          shareItems([item], el, LIGHTBOX_LABEL, () => pswp.currIndex === index)
-        })
-        update()
-        pswp.on('change', update)
-        pswp.on('destroy', () => clearTimeout(dwell))
-        // The real filename may arrive after open (lazy album items).
-        state.slideRefreshers.push(() => { el.hidden = !state.items[pswp.currIndex]?.downloadUrl })
-      }
-    })
+/** Wire the lightbox Download button (an <a download>); call from its onInit before other listeners. */
+export function setupLightboxDownload (link: HTMLAnchorElement, pswp: PswpInstance) {
+  const current = () => state.items[pswp.currIndex]
+  interceptDownload(link, () => (current()?.downloadUrl ? [current()] : []), () => {
+    // A fresh anchor: clicking `link` again would be intercepted.
+    const a = document.createElement('a')
+    a.href = link.href
+    a.download = link.download
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
   })
+  if (!buttons.has(link)) return
+  let dwell: ReturnType<typeof setTimeout> | undefined
+  const onSlide = () => {
+    reset(link)
+    clearTimeout(dwell)
+    const index = pswp.currIndex
+    dwell = setTimeout(() => { if (pswp.currIndex === index && current()) prefetch([current()]) }, PREFETCH_DWELL_MS)
+  }
+  onSlide()
+  pswp.on('change', onSlide)
+  pswp.on('destroy', () => clearTimeout(dwell))
 }
 
-// ----- selection toolbar button --------------------------------------------
+// ----- selection toolbar -----------------------------------------------------
 
-const TOOLBAR_LABEL = 'Save selected to Photos'
-let selectionGeneration = 0
+/** Wire the selection toolbar's Download button; call before its own click listener is added. */
+export function setupSelectionDownload (btn: HTMLButtonElement, download: () => void) {
+  const selected = () => state.items.filter(it => state.selected.has(it.id) && it.downloadUrl)
+  interceptDownload(btn, selected, download)
+}
 
-/** Call whenever the selection changes so stale "ready" states reset. */
+/** Call whenever the selection changes: resets the button, prefetches the new selection. */
 export function onSelectionChanged (btn: HTMLElement | null) {
-  selectionGeneration++
-  if (btn) setButtonState(btn, 'idle', TOOLBAR_LABEL)
-}
-
-/**
- * Wire the selection toolbar's "Save to Photos" button. It is rendered
- * hidden and only revealed where file sharing works.
- */
-export function setupSaveSelectedButton (btn: HTMLButtonElement | null) {
-  if (!btn || !canShareFiles()) return
-  btn.hidden = false
-  btn.addEventListener('click', () => {
-    if (btn.classList.contains(BUSY_CLASS)) return
-    const items = state.items.filter(it => state.selected.has(it.id) && it.downloadUrl)
-    if (!items.length) return
-    if (items.length > MAX_SHARE_FILES) {
-      alert(`Please select up to ${MAX_SHARE_FILES} items to save to Photos at once, or use Download for more.`)
-      return
-    }
-    const generation = selectionGeneration
-    shareItems(items, btn, TOOLBAR_LABEL, () => generation === selectionGeneration)
-  })
+  if (!btn || !buttons.has(btn)) return
+  reset(btn)
+  prefetch(state.items.filter(it => state.selected.has(it.id)))
 }

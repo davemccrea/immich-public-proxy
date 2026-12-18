@@ -2,6 +2,7 @@
 // download button, fullscreen toggle, motion photo toggle. Each is gated by
 // config or feature detection. The info sidebar lives in `sidebar.ts`.
 
+import { setupLightboxDownload } from './save-to-photos.js'
 import { state } from './state.js'
 import {
   ICON_BACK,
@@ -113,6 +114,7 @@ export function registerDownloadButton (lightbox: LightboxInstance) {
         const link = el as HTMLAnchorElement
         link.setAttribute('target', '_blank')
         link.setAttribute('rel', 'noopener')
+        setupLightboxDownload(link, pswp)
         const update = () => {
           const item = state.items[pswp.currIndex]
           if (item && item.downloadUrl) {

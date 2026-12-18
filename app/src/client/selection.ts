@@ -3,7 +3,7 @@
 // zip, or downloaded directly for a single selection.
 
 import { state } from './state.js'
-import { onSelectionChanged, setupSaveSelectedButton } from './save-to-photos.js'
+import { onSelectionChanged, setupSelectionDownload } from './save-to-photos.js'
 
 /**
  * Activate selection mode. Tiles show their checkmark control, the bottom
@@ -49,12 +49,11 @@ export function toggleSelection (id: string) {
 }
 
 function updateSelectionUI () {
-  onSelectionChanged(state.saveToPhotosBtn)
+  onSelectionChanged(state.downloadBtn)
   if (state.countEl) {
     state.countEl.textContent = state.selected.size + ' selected'
   }
   if (state.downloadBtn) state.downloadBtn.disabled = state.selected.size === 0
-  if (state.saveToPhotosBtn) state.saveToPhotosBtn.disabled = state.selected.size === 0
   if (state.selectAllBtn) {
     state.selectAllBtn.textContent =
       state.selected.size === state.items.length ? 'Deselect all' : 'Select all'
@@ -127,8 +126,10 @@ export function setupToolbar () {
   state.downloadBtn = document.getElementById('select-download') as HTMLButtonElement | null
   if (state.cancelBtn) state.cancelBtn.addEventListener('click', exitSelectMode)
   if (state.selectAllBtn) state.selectAllBtn.addEventListener('click', selectAllOrNone)
-  if (state.downloadBtn) state.downloadBtn.addEventListener('click', downloadSelected)
-  state.saveToPhotosBtn = document.getElementById('select-save-photos') as HTMLButtonElement | null
-  setupSaveSelectedButton(state.saveToPhotosBtn)
+  if (state.downloadBtn) {
+    // Registered first: on phones it shares to Photos instead, and stops downloadSelected.
+    setupSelectionDownload(state.downloadBtn, downloadSelected)
+    state.downloadBtn.addEventListener('click', downloadSelected)
+  }
   updateSelectionUI()
 }
